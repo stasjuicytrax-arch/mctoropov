@@ -77,9 +77,6 @@
 .lead__form.is-loading .lead__submit { pointer-events: none; }
 .lead__form.is-success .lead__submit:hover .btn__arrow { transform: none; }
 
-/* honeypot — вне экрана, но не display:none (часть ботов это проверяет) */
-.lead__hp { position: absolute; left: -100vw; width: var(--hairline); height: var(--hairline); overflow: hidden; }
-
 /* чекбокс согласия: свой квадрат, нативный инпут остаётся для клавиатуры и скринридера */
 .lead__consent {
   position: relative;

@@ -1,23 +1,24 @@
 // 18 · Форма «Праздник за 7 дней»: маска +7 (___) ___-__-__, проверка на клиенте,
-// честные состояния loading / success / error, защита — honeypot + rate-limit.
+// состояния loading / success / error и серверная антибот-проверка.
 // Отправка: POST (JSON) в функцию toropov-leads в Яндекс.Облаке → релей → канал @helpppevent
 // (код функции — server/leads/). В dev заявку принимает заглушка /api/lead из vite.config.js.
 import { reachGoal } from '../systems/goals.js';
 import { initReveal } from '../systems/reveal.js';
+import { createLeadRequest } from './lead-api.js';
 
-const ENDPOINT = import.meta.env.DEV
-  ? '/api/lead'
-  : 'https://functions.yandexcloud.net/d4e2rs20lmca21plq1uc';
 const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
 const TG_URL = 'https://t.me/+491Rk3L02ItiODMy';
-const RATE_KEY = 'lead:last';
-const RATE_MS = 60_000;          // не чаще одной заявки в минуту с одного браузера
 
 const digitsOf = (v) => {
-  let d = v.replace(/\D/g, '');
-  if (d.startsWith('8')) d = '7' + d.slice(1);
-  if (!d.startsWith('7')) d = '7' + d;
-  return d.slice(0, 11);
+  const input = v.trim();
+  if (!/^\+?[\d\s().-]*$/.test(input)) return null;
+  const d = input.replace(/\D/g, '');
+  if (!d) return '';
+  if (input.startsWith('+')) return d.startsWith('7') && d.length <= 11 ? d : null;
+  if (d.length === 10) return '7' + d;
+  if (d.length > 11 || (d.length === 11 && !/^[78]/.test(d))) return null;
+  if (/^[78]/.test(d)) return '7' + d.slice(1);
+  return '7' + d;
 };
 const format = (d) => {
   const p = d.slice(1);
@@ -86,25 +87,30 @@ function bindForm(form) {
   const msg = form.querySelector('[data-lead-msg]');
   const label = form.querySelector('[data-lead-label]');
   const hp = form.querySelector('[data-lead-hp]');
+  const request = createLeadRequest();
   const idleLabel = label.textContent;   // у модалки своя надпись на кнопке
   const formTitle = form.closest('[data-modal]')
     ? 'Окно «Обсудим ваше событие»'
     : 'Секция «Готовое мероприятие за 7 дней»';
 
-  const state = (name, text = '') => {
+  const state = (name, text = '', invalidPhone = false) => {
     form.classList.remove('is-error', 'is-loading', 'is-success');
     if (name) form.classList.add(`is-${name}`);
     if (text instanceof Node) msg.replaceChildren(text); else msg.textContent = text;
-    phone.setAttribute('aria-invalid', String(name === 'error' && digitsOf(phone.value).length < 11));
+    phone.setAttribute('aria-invalid', String(invalidPhone));
   };
 
   phone.addEventListener('input', () => {
-    const raw = phone.value.replace(/\D/g, '');
-    phone.value = raw ? format(digitsOf(phone.value)) : '';
+    const digits = digitsOf(phone.value);
+    if (digits) phone.value = format(digits);
+    else if (digits === '' && phone.value.trim() !== '+') phone.value = '';
+    if (digits?.length >= 3 && !phone.readOnly) request.prefetch();
     if (form.classList.contains('is-error')) state('');
   });
-  phone.addEventListener('focus', () => { if (!phone.value) phone.value = '+7 ('; });
-  phone.addEventListener('blur', () => { if (digitsOf(phone.value).length <= 1) phone.value = ''; });
+  phone.addEventListener('blur', () => {
+    const digits = digitsOf(phone.value);
+    if (digits !== null && digits.length <= 1) phone.value = '';
+  });
   consent.addEventListener('change', () => { if (form.classList.contains('is-error')) state(''); });
 
   form.addEventListener('submit', async (e) => {
@@ -112,15 +118,8 @@ function bindForm(form) {
     if (form.classList.contains('is-loading') || form.classList.contains('is-success')) return;
 
     const d = digitsOf(phone.value);
-    if (d.length < 11) { state('error', 'Проверьте номер: нужно 10 цифр после +7'); phone.focus(); return; }
+    if (!d || d.length !== 11) { state('error', 'Проверьте номер: нужно 10 цифр после +7', true); phone.focus(); return; }
     if (!consent.checked) { state('error', 'Отметьте согласие на обработку персональных данных'); consent.focus(); return; }
-
-    // бот заполнил скрытое поле — делаем вид, что всё хорошо, и ничего не отправляем
-    if (hp.value) { success(); return; }
-
-    let last = 0;
-    try { last = Number(localStorage.getItem(RATE_KEY)) || 0; } catch { /* приватный режим */ }
-    if (Date.now() - last < RATE_MS) { state('error', 'Заявка уже отправлена. Если что-то срочно — позвоните'); return; }
 
     state('loading', 'Отправляю…');
     label.textContent = 'Отправляю';
@@ -128,28 +127,24 @@ function bindForm(form) {
       const body = {
         phone: format(d),
         form_name: [formTitle, pageName(), lastTrigger || 'долистали до формы сами'].join(' · '),
-        page_url: location.href.split('#')[0],
-        consent: true,
+        page_url: location.href.split('#')[0].slice(0, 300),
+        consent: consent.checked,
+        company: hp.value,
       };
       const utm = readUtm();
       UTM_KEYS.forEach((k) => { if (utm[k]) body[k] = utm[k]; });
 
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 15_000);
-      const res = await fetch(ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: ctrl.signal,
-      }).finally(() => clearTimeout(timer));
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.ok === false) throw new Error(String(res.status));
-      try { localStorage.setItem(RATE_KEY, String(Date.now())); } catch { /* ок */ }
-      reachGoal('lead');
+      const result = await request.submit(body);
+      if (result.accepted !== false) reachGoal('lead');
       success();
-    } catch {
+    } catch (error) {
       label.textContent = idleLabel;
-      state('error', errorText());
+      if (error.message === 'phone_invalid') {
+        state('error', 'Проверьте номер телефона', true);
+        phone.focus();
+      } else {
+        state('error', errorText());
+      }
     }
   });
 

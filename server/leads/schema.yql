@@ -1,0 +1,12 @@
+-- Apply once to the database used by toropov-leads.
+-- Entries hold digests and transient state only. The handler also checks expiry on every read.
+CREATE TABLE IF NOT EXISTS toropov_lead_state (
+    state_key Utf8 NOT NULL,
+    expires_ms Uint64 NOT NULL,
+    hit_count Int32,
+    owner_id Utf8,
+    record_status Utf8,
+    PRIMARY KEY (state_key)
+) WITH (
+    TTL = Interval("PT0S") ON expires_ms AS MILLISECONDS
+);

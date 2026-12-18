@@ -1,6 +1,8 @@
 import { defineConfig } from 'vite';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 
 /*
  * Сборка HTML из секций.
@@ -50,27 +52,43 @@ const partials = () => ({
   },
 });
 
-// Dev-заглушка приёма заявок: проверяет телефон и отвечает как настоящий обработчик.
-// В проде заявки уходят в функцию toropov-leads в Яндекс.Облаке (server/leads/), см. 18-form.js.
-// ?fail в Referer (открыть сайт как /?fail) — вернуть 500, чтобы проверить состояние ошибки.
+// Локальная проверка использует боевой обработчик с памятью и имитацией Telegram.
 const leadStub = () => ({
   name: 'lead-stub',
   configureServer(server) {
-    server.middlewares.use('/api/lead', (req, res) => {
-      if (req.method !== 'POST') { res.statusCode = 405; return res.end(); }
-      let body = '';
-      req.on('data', (c) => { body += c; });
-      req.on('end', () => {
-        let ok = false;
-        try { ok = String(JSON.parse(body).phone).replace(/\D/g, '').length === 11; } catch { /* битый JSON */ }
-        const fail = (req.headers.referer || '').includes('?fail');
-        setTimeout(() => {
-          res.statusCode = fail ? 500 : ok ? 200 : 422;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ ok: ok && !fail }));
-          console.log('[lead]', res.statusCode, body);
-        }, 700);
-      });
+    const require = createRequire(import.meta.url);
+    const { createHandler } = require('./server/leads/index.js');
+    const { createMemoryState } = require('./server/testing/memory-lead-state.cjs');
+    const state = createMemoryState();
+    const secret = randomBytes(32).toString('hex');
+    server.middlewares.use('/api/lead', async (req, res) => {
+      try {
+        const requestId = randomUUID();
+        const hostOrigin = `${req.socket.encrypted ? 'https' : 'http'}://${req.headers.host}`;
+        const headers = { origin: hostOrigin, ...req.headers };
+        let body = Buffer.alloc(0);
+        for await (const chunk of req) {
+          if (body.length <= 4096) body = Buffer.concat([body, chunk.subarray(0, 4097 - body.length)]);
+        }
+        const fail = new URL(req.headers.referer || hostOrigin, hostOrigin).searchParams.has('fail');
+        const handle = createHandler({
+          state,
+          secret,
+          origins: [hostOrigin],
+          send: async () => fail ? 'rejected' : 'sent',
+        });
+        const response = await handle({
+          httpMethod: req.method,
+          headers,
+          body: body.toString('utf8'),
+          requestContext: { requestId, identity: { sourceIp: req.socket.remoteAddress } },
+        }, { requestId });
+        res.writeHead(response.statusCode, response.headers);
+        res.end(response.body);
+      } catch {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false }));
+      }
     });
   },
 });

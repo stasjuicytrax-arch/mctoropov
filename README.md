@@ -33,7 +33,8 @@ npm run pages     # пересобрать страницы направлени
 
 - Живая ссылка: https://stastoropov-site.vercel.app
 - Ручной деплой, если нужен: `vercel deploy --prod --yes --scope stas8`
-- Форма заявок: обе формы (секция `#form` и окно из hero) шлют заявку в функцию **toropov-leads** в Яндекс.Облаке → релей `stevent-relay` → бот @stevent_zayavka_bot → канал @helpppevent, метка `#toropov`. Код функции — `server/leads/`, адрес — в `ENDPOINT` в `src/scripts/sections/18-form.js`. Обновить код функции: `powershell -ExecutionPolicy Bypass -File server\copy-secrets.ps1`. Журнал: `yc serverless function logs toropov-leads --since 1h`. Старый `api/lead.js` больше не используется.
+- Формы передают заявки в Yandex Cloud Functions → релей `stevent-relay` → Telegram, метка `#toropov`. Код функции находится в `server/leads/`. Сборка использует публичный адрес `VITE_LEAD_ENDPOINT`. Прежний маршрут Vercel `/api/lead` закрывается ответом 410 при публикации этой версии.
+- Для локальной проверки форм выполните `npm ci --prefix server/leads`, затем `npm run dev`. Dev-сервер использует тот же обработчик с локальным состоянием и имитацией Telegram. Добавьте `?fail` к адресу страницы для проверки ошибки доставки. Серверные проверки запускаются командой `node --test server/testing/lead.test.cjs`. Конфигурация YDB и серверных переменных, переключение и откат описаны в [отчёте по защите заявок](docs/lead-anti-spam.md).
 
 ## Редиректы со старых адресов
 
